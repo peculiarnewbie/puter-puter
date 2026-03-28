@@ -1,0 +1,22 @@
+{
+  "name": "puter-puter",
+  "type": "module",
+  "private": true,
+  "workspaces": ["client", "server"],
+  "scripts": {
+    "build": "cd client && bun run build",
+    "dev": "bun run build && wrangler dev",
+    "deploy": "bun run build && wrangler deploy"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "concurrently": "^9",
+    "wrangler": "^4.39.0"
+  },
+  "dependencies": {
+    "hono": "^4.10.1"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  }
+}

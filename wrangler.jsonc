@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "puter-puter",
+  "account_id": "3a855f7ef3ac127682a419eddeb9f884",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-03-27",
+  "alias": {
+    "hono": "./node_modules/hono",
+    "hono/cors": "./node_modules/hono/dist/middleware/cors/index.js"
+  },
+  "assets": {
+    "directory": "./client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "CLIENT_ID": "YOUR_CLIENT_ID_HERE"
+  }
+}
