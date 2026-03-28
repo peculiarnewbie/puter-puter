@@ -83,8 +83,8 @@ export default function Race(props: RaceProps) {
 
         // --- Layer 2: Pack racing — everyone moves together with jostling ---
         const packAnims: any[] = [];
-        // The pack moves forward together to ~70% of the finish line
-        const packTargetX = finishX * 0.70;
+        // The pack moves forward together to ~50% of the finish line
+        const packTargetX = finishX * 0.50;
 
         members.forEach((member) => {
           const el = racerRefs[member.id];
@@ -123,18 +123,20 @@ export default function Race(props: RaceProps) {
           activeAnimations.push(moveX, moveY);
         });
 
-        // --- Layer 3: Sprint to the finish — tight race, winner barely wins ---
+        // --- Layer 3: Sprint to the finish — everyone fights until the end ---
         setTimeout(() => {
           // Stop Y bobbing
           packAnims.forEach(({ moveY }) => {
             try { moveY.pause(); } catch {}
           });
 
-          // Assign close final positions for everyone
-          // Non-winners end up at 90-99% of the finish — it looks super tight
+          // Everyone uses the SAME duration — nobody stops early
+          const sharedSprintDuration = sprintDuration;
+
+          // Non-winners end up visibly behind but not too far
           const loserPositions = members
             .filter((m) => m.id !== winnerId)
-            .map(() => finishX * (0.88 + Math.random() * 0.10));
+            .map(() => finishX * (0.80 + Math.random() * 0.12));
 
           let loserIdx = 0;
 
@@ -143,30 +145,28 @@ export default function Race(props: RaceProps) {
             if (!el) return;
 
             const isWinner = member.id === winnerId;
-            // Everyone sprints for roughly the same duration — no early stoppers
-            const memberSprintDuration = sprintDuration * (0.90 + Math.random() * 0.10);
 
             if (isWinner) {
-              // Winner crosses the finish line
+              // Winner crosses the finish line — same duration as everyone else
               const winAnim = animate(el, {
                 translateX: finishX,
                 translateY: 0,
-                duration: memberSprintDuration,
-                ease: "inQuad", // accelerates into the finish
+                duration: sharedSprintDuration,
+                ease: "linear",
                 onComplete: () => {
                   props.onSpinEnd?.();
                 },
               });
               activeAnimations.push(winAnim);
             } else {
-              // Losers sprint hard but fall just short
+              // Losers sprint the SAME duration, just to a slightly shorter position
+              // Linear easing so they're visually moving the entire time alongside the winner
               const finalX = loserPositions[loserIdx++];
-              // Use easeOutQuad — they decelerate only slightly at the very end
               const driftAnim = animate(el, {
                 translateX: finalX,
                 translateY: 0,
-                duration: memberSprintDuration,
-                ease: "outQuad",
+                duration: sharedSprintDuration,
+                ease: "linear",
               });
               activeAnimations.push(driftAnim);
             }
