@@ -68,10 +68,6 @@ export default function Race(props: RaceProps) {
         setLanded(false);
 
         const duration = 20000 + Math.random() * 8000; // 20-28s
-        // The "sprint" phase is only the final ~20% — everyone is neck-and-neck until then
-        const sprintPhase = 0.80 + Math.random() * 0.05; // 80-85% mark
-        const packDuration = duration * sprintPhase;
-        const sprintDuration = duration * (1 - sprintPhase);
 
         const members = props.members;
         const winnerId = props.winner!.id;
@@ -92,76 +88,150 @@ export default function Race(props: RaceProps) {
           activeAnimations.push(bgAnim);
         }
 
-        // --- Single continuous animation per racer: pack jostling → sprint ---
-        // No setTimeout — pack and sprint are one seamless set of keyframes
-        const packTargetX = finishX * 0.50;
+        // --- Generate continuous race paths per racer ---
 
-        // Pre-compute loser targets
-        const loserTargets = members
+        /** Build a full race path for one racer */
+        function generateRacePath(finalX: number, seed: number): number[] {
+          const numKeyframes = 5 + Math.floor(Math.random() * 12); // 5-16
+          const positions: number[] = [0];
+          const basePower = 0.85 + Math.random() * 0.30; // 0.85-1.15
+
+          for (let i = 1; i <= numKeyframes; i++) {
+            const t = i / numKeyframes; // normalized time 0..1
+
+            // Base progress: slightly nonlinear curve per racer
+            let progress = Math.pow(t, basePower);
+
+            // Pack compression: pull toward a shared reference early, fade by t~0.7
+            const packStrength = Math.max(0, 0.7 * (1 - t / 0.7));
+            const packTarget = t; // linear reference = the "average" racer
+            progress = progress * (1 - packStrength) + packTarget * packStrength;
+
+            // Per-racer noise: sinusoidal variation, peaks mid-race
+            const noiseEnvelope = Math.sin(Math.PI * t); // 0 at edges, 1 at middle
+            const noise = Math.sin(seed * 17 + t * (4 + seed * 3) * Math.PI)
+              * 0.03 * noiseEnvelope;
+            progress += noise;
+
+            // Clamp to valid range and enforce monotonicity
+            const prevProgress = positions[positions.length - 1] / finalX;
+            progress = Math.max(prevProgress + 0.005, Math.min(1.0, progress));
+
+            if (i === numKeyframes) {
+              // Force exact final position
+              positions.push(finalX);
+            } else {
+              positions.push(progress * finalX);
+            }
+          }
+
+          return positions;
+        }
+
+        /** Build non-uniform segment durations (slight acceleration feel) */
+        function generateDurations(numSegments: number, totalDur: number): number[] {
+          const raw: number[] = [];
+          for (let i = 0; i < numSegments; i++) {
+            const t = i / numSegments;
+            // Early segments slightly longer, later segments shorter
+            raw.push(1.0 - 0.3 * t);
+          }
+          const sum = raw.reduce((a, b) => a + b, 0);
+          return raw.map((d) => (d / sum) * totalDur);
+        }
+
+        // Assign final positions
+        const loserFinals = members
           .filter((m) => m.id !== winnerId)
-          .map(() => finishX * (0.80 + Math.random() * 0.12));
+          .map(() => finishX * (0.85 + Math.random() * 0.10));
+
+        // Generate all paths
+        type RacerPath = { memberId: string; positions: number[]; isWinner: boolean };
+        const allPaths: RacerPath[] = [];
         let loserIdx = 0;
 
         members.forEach((member) => {
-          const el = racerRefs[member.id];
+          const isWinner = member.id === winnerId;
+          const finalX = isWinner ? finishX : loserFinals[loserIdx++];
+          const seed = Math.random();
+          const positions = generateRacePath(finalX, seed);
+          allPaths.push({ memberId: member.id, positions, isWinner });
+        });
+
+        // --- Post-generation validation ---
+        const winnerPath = allPaths.find((p) => p.isWinner)!;
+
+        // 1. Ensure winner is ahead in the final stretch
+        //    Compare at normalized time points across all paths
+        for (const loserPath of allPaths) {
+          if (loserPath.isWinner) continue;
+          const lLen = loserPath.positions.length;
+          const wLen = winnerPath.positions.length;
+
+          // Check the last ~25% of each path (by time, not index)
+          for (let frac = 0.75; frac <= 1.0; frac += 0.05) {
+            const lIdx = Math.min(Math.round(frac * (lLen - 1)), lLen - 1);
+            const wIdx = Math.min(Math.round(frac * (wLen - 1)), wLen - 1);
+            if (loserPath.positions[lIdx] >= winnerPath.positions[wIdx]) {
+              // Nudge loser back
+              loserPath.positions[lIdx] = winnerPath.positions[wIdx] * 0.95;
+            }
+          }
+        }
+
+        // 2. Inject lead changes in the first 60% if winner is always first
+        const loserPaths = allPaths.filter((p) => !p.isWinner);
+        for (let frac = 0.15; frac <= 0.55; frac += 0.10) {
+          const wIdx = Math.round(frac * (winnerPath.positions.length - 1));
+          const winnerPos = winnerPath.positions[wIdx];
+          let anyAhead = false;
+          for (const lp of loserPaths) {
+            const lIdx = Math.round(frac * (lp.positions.length - 1));
+            if (lp.positions[lIdx] > winnerPos) anyAhead = true;
+          }
+          if (!anyAhead && Math.random() < 0.4 && loserPaths.length > 0) {
+            // Boost a random loser briefly ahead
+            const lp = loserPaths[Math.floor(Math.random() * loserPaths.length)];
+            const lIdx = Math.round(frac * (lp.positions.length - 1));
+            if (lIdx > 0 && lIdx < lp.positions.length - 2) {
+              lp.positions[lIdx] = winnerPos + winnerPos * 0.02;
+              // Re-enforce monotonicity for the next point
+              if (lp.positions[lIdx + 1] < lp.positions[lIdx]) {
+                lp.positions[lIdx + 1] = lp.positions[lIdx] + 1;
+              }
+            }
+          }
+        }
+
+        // --- Build anime.js timelines ---
+        allPaths.forEach((racerPath) => {
+          const el = racerRefs[racerPath.memberId];
           if (!el) return;
 
           // Reset position
           el.style.transform = "translateX(0px)";
 
-          const isWinner = member.id === winnerId;
-          const sprintTarget = isWinner ? finishX : loserTargets[loserIdx++];
+          const positions = racerPath.positions;
+          const numSegments = positions.length - 1;
+          const durations = generateDurations(numSegments, duration);
 
-          // Build pack keyframes (varied per racer)
-          const steps = 4 + Math.floor(Math.random() * 10); // 4-13 steps
-          const packKeyframes: number[] = [0]; // start at 0
-          for (let s = 1; s <= steps; s++) {
-            const progress = s / steps;
-            const base = packTargetX * progress;
-            if (s === steps) {
-              // Land near the pack target (±50px)
-              packKeyframes.push(packTargetX + (Math.random() - 0.5) * 100);
-            } else {
-              const jitterAmp = 20 + Math.random() * 40;
-              const jitter = (Math.random() - 0.5) * 2 * jitterAmp * (1 - progress * 0.4);
-              packKeyframes.push(base + jitter);
-            }
-          }
-
-          // Append sprint target as the final keyframe
-          // The full keyframes array: [0, ...pack jostling..., packTarget, sprintTarget]
-          const allKeyframes = [...packKeyframes, sprintTarget];
-
-          // Total keyframes: pack has (steps+1) frames, sprint adds 1 more
-          // We want pack to take `packDuration` and sprint to take `sprintDuration`
-          // anime.js spaces keyframes evenly, so we use a timeline approach:
-          // weight each segment proportionally
-          const totalFrames = allKeyframes.length - 1; // number of segments
-          const packFrames = packKeyframes.length - 1; // segments in pack phase
-          const sprintFrames = 1; // the final segment
-
-          // Build duration-weighted keyframes using offsets (0 to 1)
-          // Pack segments share packDuration, sprint segment gets sprintDuration
-          const packSegDuration = packDuration / packFrames;
-          const sprintSegDuration = sprintDuration;
-
-          // Use a timeline for precise timing control
           const tl = createTimeline({ defaults: { ease: "linear" } });
-
           let currentTime = 0;
-          for (let i = 0; i < totalFrames; i++) {
-            const isSprintSeg = i === totalFrames - 1;
-            const segDuration = isSprintSeg ? sprintSegDuration : packSegDuration;
-            const segEase = isSprintSeg ? "linear" : "inOutSine";
 
-            tl.add(el, {
-              translateX: [allKeyframes[i], allKeyframes[i + 1]],
-              duration: segDuration,
-              ease: segEase,
-              onComplete: (isWinner && isSprintSeg) ? () => props.onSpinEnd?.() : undefined,
-            }, currentTime);
+          for (let i = 0; i < numSegments; i++) {
+            const isLast = i === numSegments - 1;
 
-            currentTime += segDuration;
+            const segParams: Record<string, any> = {
+              translateX: [positions[i], positions[i + 1]],
+              duration: durations[i],
+              ease: "inOutSine",
+            };
+            if (racerPath.isWinner && isLast) {
+              segParams.onComplete = () => props.onSpinEnd?.();
+            }
+            tl.add(el, segParams, currentTime);
+
+            currentTime += durations[i];
           }
 
           activeAnimations.push(tl);
@@ -186,11 +256,11 @@ export default function Race(props: RaceProps) {
   function getRacerPositions(count: number) {
     const trackH = raceSize().height;
     const circleSize = Math.max(36, Math.min(64, Math.floor(trackH * 0.15)));
-    const minSpacing = circleSize * 0.45; // heavy overlap
     const naturalSpacing = circleSize * 0.65;
     const totalNeeded = (count - 1) * naturalSpacing + circleSize;
+    // Let spacing shrink as much as needed so all racers fit within the track
     const spacing = totalNeeded > trackH
-      ? Math.max(minSpacing, (trackH - circleSize) / Math.max(1, count - 1))
+      ? (trackH - circleSize) / Math.max(1, count - 1)
       : naturalSpacing;
     const totalHeight = (count - 1) * spacing + circleSize;
     const offsetY = (trackH - totalHeight) / 2;
